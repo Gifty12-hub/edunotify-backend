@@ -2,10 +2,13 @@ const express = require("express");
 const Student = require("../models/Student");
 const Notification = require("../models/Notification");
 const { authenticate, authorize } = require("../middleware/auth");
+const { chatLimiter } = require("../middleware/limits");
 const { spokenAudio } = require("../services/voice");
 
 const router = express.Router();
 router.use(authenticate);
+const MAX_SPEECH_LENGTH = 2000;
+const LANGUAGES = ["en", "tw", "ga", "ee", "dag"];
 
 function sendAudio(res, { audio, text, language }) {
   res.set({
@@ -18,6 +21,23 @@ function sendAudio(res, { audio, text, language }) {
 }
 
 const fail = (res, err) => res.status(err.status || 500).json({ error: err.message });
+
+// POST /api/voice/speak { text, language? }
+// Returns speech audio for authenticated chat clients.
+router.post("/speak", chatLimiter, async (req, res) => {
+  const { text, language = "en" } = req.body || {};
+  if (typeof text !== "string" || !text.trim() || text.trim().length > MAX_SPEECH_LENGTH) {
+    return res.status(400).json({ error: `text must be a non-empty string of at most ${MAX_SPEECH_LENGTH} characters` });
+  }
+  if (!LANGUAGES.includes(language)) {
+    return res.status(400).json({ error: `language must be one of: ${LANGUAGES.join(", ")}` });
+  }
+  try {
+    sendAudio(res, await spokenAudio({
+      text: text.trim(), textLanguage: language, targetLanguage: language,
+    }));
+  } catch (err) { fail(res, err); }
+});
 
 // POST /api/voice/preview  { studentId, text }   (staff)
 // Lets a teacher hear a message in the parent's language before sending.

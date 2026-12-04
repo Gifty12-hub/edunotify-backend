@@ -46,4 +46,12 @@ const listenLimiter = rateLimit({
   message: tooMany("Too many requests. Try again in a few minutes."),
 });
 
-module.exports = { loginLimiter, registerLimiter, sendLimiter, apiLimiter, listenLimiter };
+const chatLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: tooMany("Too many chat requests. Try again in a few minutes."),
+});
+
+module.exports = { loginLimiter, registerLimiter, sendLimiter, apiLimiter, listenLimiter, chatLimiter };

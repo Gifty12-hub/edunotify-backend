@@ -11,6 +11,8 @@ const resultsRoute = require("./routes/results");
 const statsRoute = require("./routes/stats");
 const portalRoute = require("./routes/portal");
 const contactRoute = require("./routes/contact");
+const chatRoute = require("./routes/chat");
+const voiceRoute = require("./routes/voice");
 const { loginLimiter, registerLimiter, apiLimiter } = require("./middleware/limits");
 const School = require("./models/School");
 const { authenticate } = require("./middleware/auth");
@@ -44,6 +46,8 @@ app.get("/api", (req, res) => {
       login: "POST /api/auth/login",
       register: "POST /api/auth/register",
       contact: "POST /api/contact",
+      chat: "POST /api/chat { message, history? } (authenticated AI assistant)",
+      voice: "POST /api/voice/speak { text, language? } (authenticated speech audio)",
       currentUser: "GET /api/auth/me",
       students: "/api/students",
       parents: "/api/parents",
@@ -66,6 +70,8 @@ app.use("/api/parents", parentsRoute);
 app.use("/api/notifications", notificationsRoute);
 app.use("/api/results", resultsRoute);
 app.use("/api/stats", statsRoute);
+app.use("/api/chat", chatRoute);
+app.use("/api/voice", voiceRoute);
 app.get("/api/school", authenticate, async (req, res, next) => {
   try {
     const school = await School.findById(req.user.school);

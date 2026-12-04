@@ -1,5 +1,5 @@
-// AI helpers: progress summaries and translation.
-// Works with Google Gemini (has a free tier) or Anthropic Claude (paid).
+// AI helpers: chat, progress summaries, and translation.
+// Supports DeepSeek, Google Gemini, and Anthropic Claude.
 // Every function throws if AI is not configured or the call fails,
 // so callers can fall back to plain text.
 
@@ -11,12 +11,13 @@ const LANGUAGES = {
   dag: "Dagbani",
 };
 
-// Picks the provider. Set AI_PROVIDER=gemini or AI_PROVIDER=anthropic to force one.
-// Otherwise Gemini is used if its key is set, then Anthropic.
+// Set AI_PROVIDER to force a provider. Otherwise use the first configured provider.
 function provider() {
   const forced = (process.env.AI_PROVIDER || "").toLowerCase();
+  if (forced === "deepseek" && process.env.DEEPSEEK_API_KEY) return "deepseek";
   if (forced === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
   if (forced === "anthropic" && process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.DEEPSEEK_API_KEY) return "deepseek";
   if (process.env.GEMINI_API_KEY) return "gemini";
   if (process.env.ANTHROPIC_API_KEY) return "anthropic";
   return null;
@@ -31,13 +32,17 @@ async function completeWithGemini(system, user, maxTokens) {
   const generationConfig = { maxOutputTokens: maxTokens + 300 };
   // Flash models "think" first, which uses tokens. Turn that off for short messages.
   if (model.includes("2.5-flash")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  const messages = Array.isArray(user) ? user : [{ role: "user", content: user }];
 
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": process.env.GEMINI_API_KEY, "content-type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: "user", parts: [{ text: user }] }],
+      contents: messages.map((message) => ({
+        role: message.role === "assistant" ? "model" : "user",
+        parts: [{ text: message.content }],
+      })),
       generationConfig,
     }),
     signal: AbortSignal.timeout(25000),
@@ -49,6 +54,7 @@ async function completeWithGemini(system, user, maxTokens) {
 }
 
 async function completeWithAnthropic(system, user, maxTokens) {
+  const messages = Array.isArray(user) ? user : [{ role: "user", content: user }];
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -60,7 +66,7 @@ async function completeWithAnthropic(system, user, maxTokens) {
       model: process.env.AI_MODEL || "claude-haiku-4-5-20251001",
       max_tokens: maxTokens,
       system,
-      messages: [{ role: "user", content: user }],
+      messages,
     }),
     signal: AbortSignal.timeout(25000),
   });
@@ -69,12 +75,49 @@ async function completeWithAnthropic(system, user, maxTokens) {
   return (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
 }
 
+async function completeWithDeepSeek(system, user, maxTokens) {
+  const messages = Array.isArray(user) ? user : [{ role: "user", content: user }];
+  const res = await fetch("https://api.deepseek.com/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: process.env.DEEPSEEK_MODEL || "deepseek-chat",
+      messages: [{ role: "system", content: system }, ...messages],
+      max_tokens: maxTokens,
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`DeepSeek request failed: ${data?.error?.message || res.status}`);
+  return data?.choices?.[0]?.message?.content?.trim() || "";
+}
+
 async function complete(system, user, maxTokens = 400) {
   const which = provider();
-  if (!which) throw new Error("AI is not configured (set GEMINI_API_KEY or ANTHROPIC_API_KEY)");
+  if (!which) throw new Error("AI is not configured (set DEEPSEEK_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY)");
   const text = which === "gemini"
     ? await completeWithGemini(system, user, maxTokens)
-    : await completeWithAnthropic(system, user, maxTokens);
+    : which === "deepseek"
+      ? await completeWithDeepSeek(system, user, maxTokens)
+      : await completeWithAnthropic(system, user, maxTokens);
+  if (!text) throw new Error("AI returned an empty answer");
+  return text;
+}
+
+async function completeConversation(system, messages, maxTokens = 600) {
+  const which = provider();
+  if (!which) throw new Error("AI is not configured (set DEEPSEEK_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY)");
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new Error("At least one conversation message is required");
+  }
+  const text = which === "gemini"
+    ? await completeWithGemini(system, messages, maxTokens)
+    : which === "deepseek"
+      ? await completeWithDeepSeek(system, messages, maxTokens)
+      : await completeWithAnthropic(system, messages, maxTokens);
   if (!text) throw new Error("AI returned an empty answer");
   return text;
 }
@@ -120,4 +163,4 @@ async function translateMessage(message, language) {
   return complete(system, `<notice>${message}</notice>`, 500);
 }
 
-module.exports = { LANGUAGES, isConfigured, provider, summarizeResults, translateMessage };
+module.exports = { LANGUAGES, isConfigured, provider, completeConversation, summarizeResults, translateMessage };

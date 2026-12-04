@@ -16,7 +16,10 @@ function fail(message, status) {
 }
 
 function isConfigured() {
-  return Boolean(process.env.KHAYA_API_KEY);
+  return Boolean(
+    process.env.KHAYA_API_KEY ||
+    (process.env.XTTS_BASE_URL && process.env.XTTS_SPEAKER_WAV)
+  );
 }
 
 /** Splits text into pieces of at most `max` characters, at sentence ends where possible. */
@@ -82,6 +85,35 @@ async function synthesizeChunk(text, code) {
   throw lastError;
 }
 
+async function synthesizeWithXTTS(text) {
+  const base = process.env.XTTS_BASE_URL.replace(/\/$/, "");
+  let res;
+  try {
+    res = await fetch(`${base}/api/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        text,
+        language_id: "en",
+        style_wav: process.env.XTTS_SPEAKER_WAV,
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch (err) {
+    throw fail(`Voice-cloning service could not be reached: ${err.message}`, 502);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw fail(`Voice-cloning service error ${res.status}: ${body.slice(0, 150)}`, 502);
+  }
+  const audio = Buffer.from(await res.arrayBuffer());
+  const type = res.headers.get("content-type") || "";
+  if (!type.startsWith("audio/") && audio.toString("ascii", 0, 4) !== "RIFF") {
+    throw fail("Voice-cloning service did not return audio", 502);
+  }
+  return audio;
+}
+
 function parseWav(buf) {
   if (buf.length < 12 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") {
     throw fail("Voice service returned an unexpected audio format", 502);
@@ -129,17 +161,30 @@ function mergeWav(buffers) {
 
 /** Speaks `text` in `language` ("en", "tw", "ga", "ee", "dag"). Returns a WAV Buffer. */
 async function synthesize(text, language = "en") {
-  if (!isConfigured()) throw fail("Voice is not set up (KHAYA_API_KEY)", 503);
+  const xttsConfigured = Boolean(process.env.XTTS_BASE_URL || process.env.XTTS_SPEAKER_WAV);
+  if (language === "en" && xttsConfigured) {
+    if (!process.env.XTTS_BASE_URL || !process.env.XTTS_SPEAKER_WAV) {
+      throw fail("Voice cloning needs both XTTS_BASE_URL and XTTS_SPEAKER_WAV", 503);
+    }
+  } else if (!process.env.KHAYA_API_KEY) {
+    throw fail("Voice is not set up (configure XTTS_BASE_URL and XTTS_SPEAKER_WAV, or KHAYA_API_KEY)", 503);
+  }
   const code = TTS_CODES[language];
   if (!code) throw fail(`Voice is not available for language "${language}"`, 400);
   if (!text || !text.trim()) throw fail("There is no text to read aloud", 400);
 
-  const key = `${language}|${crypto.createHash("sha1").update(text).digest("hex")}`;
+  const provider = language === "en" && xttsConfigured ? "xtts" : "khaya";
+  const key = `${provider}|${language}|${crypto.createHash("sha1").update(text).digest("hex")}`;
   if (cache.has(key)) return cache.get(key);
 
-  const chunks = [];
-  for (const piece of splitText(text)) chunks.push(await synthesizeChunk(piece, code));
-  const audio = mergeWav(chunks);
+  let audio;
+  if (provider === "xtts") {
+    audio = await synthesizeWithXTTS(text);
+  } else {
+    const chunks = [];
+    for (const piece of splitText(text)) chunks.push(await synthesizeChunk(piece, code));
+    audio = mergeWav(chunks);
+  }
 
   cache.set(key, audio);
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
