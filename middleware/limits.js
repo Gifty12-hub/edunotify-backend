@@ -54,4 +54,13 @@ const chatLimiter = rateLimit({
   message: tooMany("Too many chat requests. Try again in a few minutes."),
 });
 
-module.exports = { loginLimiter, registerLimiter, sendLimiter, apiLimiter, listenLimiter, chatLimiter };
+// The website assistant is open to visitors, so keep it tighter than the signed in chat.
+const publicChatLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: tooMany("Too many chat requests. Try again in a few minutes."),
+});
+
+module.exports = { loginLimiter, registerLimiter, sendLimiter, apiLimiter, listenLimiter, chatLimiter, publicChatLimiter };

@@ -11,16 +11,24 @@ const LANGUAGES = {
   dag: "Dagbani",
 };
 
-// Set AI_PROVIDER to force a provider. Otherwise use the first configured provider.
-function provider() {
+// Providers in the order we try them. Gemini comes first because it has a free tier.
+// Set AI_PROVIDER to put one provider first. If a call fails, the next
+// configured provider is tried, so one busy or limited provider does not break the chat.
+const KEYS = {
+  gemini: "GEMINI_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+};
+
+function configuredProviders() {
+  const order = ["gemini", "deepseek", "anthropic"].filter((name) => process.env[KEYS[name]]);
   const forced = (process.env.AI_PROVIDER || "").toLowerCase();
-  if (forced === "deepseek" && process.env.DEEPSEEK_API_KEY) return "deepseek";
-  if (forced === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
-  if (forced === "anthropic" && process.env.ANTHROPIC_API_KEY) return "anthropic";
-  if (process.env.DEEPSEEK_API_KEY) return "deepseek";
-  if (process.env.GEMINI_API_KEY) return "gemini";
-  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
-  return null;
+  if (order.includes(forced)) return [forced, ...order.filter((name) => name !== forced)];
+  return order;
+}
+
+function provider() {
+  return configuredProviders()[0] || null;
 }
 
 function isConfigured() {
@@ -28,7 +36,7 @@ function isConfigured() {
 }
 
 async function completeWithGemini(system, user, maxTokens) {
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const generationConfig = { maxOutputTokens: maxTokens + 300 };
   // Flash models "think" first, which uses tokens. Turn that off for short messages.
   if (model.includes("2.5-flash")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -95,31 +103,41 @@ async function completeWithDeepSeek(system, user, maxTokens) {
   return data?.choices?.[0]?.message?.content?.trim() || "";
 }
 
+const RUNNERS = {
+  gemini: completeWithGemini,
+  deepseek: completeWithDeepSeek,
+  anthropic: completeWithAnthropic,
+};
+
+// Tries each configured provider in turn. Throws the last error if all fail.
+async function run(system, messages, maxTokens) {
+  const names = configuredProviders();
+  if (names.length === 0) {
+    throw new Error("AI is not configured (set GEMINI_API_KEY, DEEPSEEK_API_KEY, or ANTHROPIC_API_KEY)");
+  }
+  let lastError;
+  for (const name of names) {
+    try {
+      const text = await RUNNERS[name](system, messages, maxTokens);
+      if (!text) throw new Error("AI returned an empty answer");
+      return text;
+    } catch (err) {
+      lastError = err;
+      console.error(`AI provider ${name} failed:`, err.message);
+    }
+  }
+  throw lastError;
+}
+
 async function complete(system, user, maxTokens = 400) {
-  const which = provider();
-  if (!which) throw new Error("AI is not configured (set DEEPSEEK_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY)");
-  const text = which === "gemini"
-    ? await completeWithGemini(system, user, maxTokens)
-    : which === "deepseek"
-      ? await completeWithDeepSeek(system, user, maxTokens)
-      : await completeWithAnthropic(system, user, maxTokens);
-  if (!text) throw new Error("AI returned an empty answer");
-  return text;
+  return run(system, [{ role: "user", content: user }], maxTokens);
 }
 
 async function completeConversation(system, messages, maxTokens = 600) {
-  const which = provider();
-  if (!which) throw new Error("AI is not configured (set DEEPSEEK_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY)");
   if (!Array.isArray(messages) || messages.length === 0) {
     throw new Error("At least one conversation message is required");
   }
-  const text = which === "gemini"
-    ? await completeWithGemini(system, messages, maxTokens)
-    : which === "deepseek"
-      ? await completeWithDeepSeek(system, messages, maxTokens)
-      : await completeWithAnthropic(system, messages, maxTokens);
-  if (!text) throw new Error("AI returned an empty answer");
-  return text;
+  return run(system, messages, maxTokens);
 }
 
 const NAME_TOKEN = "[STUDENT]";

@@ -1,5 +1,5 @@
 // Delivery layer. One function per channel, plus deliverToParent()
-// which picks the parent's preferred channel and falls back to SMS.
+// which tries the parent's preferred channel first and then the backups.
 const nodemailer = require("nodemailer");
 
 // Keep Ghanaian numbers in international format, e.g. +233244000000.
@@ -69,8 +69,8 @@ async function sendEmail({ email, subject, message }) {
   return { providerId: info.messageId };
 }
 
-// WhatsApp through the Twilio REST API (the Twilio sandbox works for testing).
-async function sendWhatsApp({ phone, message }) {
+// WhatsApp through the Twilio REST API. The Twilio sandbox works for testing only.
+async function sendWhatsAppTwilio({ phone, message }) {
   const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM } = process.env;
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_WHATSAPP_FROM) {
     throw new Error("WhatsApp is not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_WHATSAPP_FROM)");
@@ -87,10 +87,62 @@ async function sendWhatsApp({ phone, message }) {
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body,
+    signal: AbortSignal.timeout(30000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`WhatsApp failed: ${data.message || res.status}`);
   return { providerId: data.sid };
+}
+
+// WhatsApp through the Meta Cloud API.
+// A school can start a chat only with an approved template. Set META_WA_TEMPLATE_NAME
+// to a template whose body is a single variable, {{1}}. Without it, a plain text
+// message is sent, which only works for parents who messaged your number in the last 24 hours.
+function whatsAppTemplateText(message) {
+  // Template variables cannot hold new lines, tabs or long runs of spaces.
+  return String(message).replace(/\s*[\r\n\t]+\s*/g, " ").replace(/ {4,}/g, "   ").trim();
+}
+
+async function sendWhatsAppMeta({ phone, message }) {
+  const { META_WA_TOKEN, META_WA_PHONE_ID, META_WA_TEMPLATE_NAME } = process.env;
+  if (!META_WA_TOKEN || !META_WA_PHONE_ID) {
+    throw new Error("WhatsApp is not configured (META_WA_TOKEN / META_WA_PHONE_ID)");
+  }
+  const to = normalizePhone(phone).replace(/^\+/, "");
+  const body = META_WA_TEMPLATE_NAME
+    ? {
+        messaging_product: "whatsapp",
+        to,
+        type: "template",
+        template: {
+          name: META_WA_TEMPLATE_NAME,
+          language: { code: process.env.META_WA_TEMPLATE_LANG || "en" },
+          components: [{ type: "body", parameters: [{ type: "text", text: whatsAppTemplateText(message) }] }],
+        },
+      }
+    : { messaging_product: "whatsapp", to, type: "text", text: { body: message } };
+
+  const version = process.env.META_WA_API_VERSION || "v23.0";
+  const res = await fetch(`https://graph.facebook.com/${version}/${META_WA_PHONE_ID}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${META_WA_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`WhatsApp failed: ${data?.error?.message || res.status}`);
+  return { providerId: data?.messages?.[0]?.id };
+}
+
+// WHATSAPP_PROVIDER can be "meta" or "twilio". By default Meta is used when its token is set.
+function whatsAppProvider() {
+  const forced = (process.env.WHATSAPP_PROVIDER || "").toLowerCase();
+  if (forced === "meta" || forced === "twilio") return forced;
+  return process.env.META_WA_TOKEN ? "meta" : "twilio";
+}
+
+function sendWhatsApp(args) {
+  return whatsAppProvider() === "meta" ? sendWhatsAppMeta(args) : sendWhatsAppTwilio(args);
 }
 
 const senders = {
@@ -99,31 +151,47 @@ const senders = {
   email: (p, parent) => sendEmail({ email: parent.email, subject: p.subject, message: p.message }),
 };
 
+// The order we try channels. The parent's choice goes first.
+// WhatsApp and email back each other up, and SMS is the last resort.
+// A parent who chose SMS gets SMS only.
+function channelOrder(parent) {
+  const preferred = parent.preferredChannel || "sms";
+  if (preferred === "sms") return ["sms"];
+  const other = preferred === "whatsapp" ? "email" : "whatsapp";
+  return [preferred, other, "sms"];
+}
+
+function missingContact(channel, parent) {
+  if (channel === "email" && !parent.email) return "no email on file";
+  if (channel !== "email" && !parent.phone) return "no phone number on file";
+  return null;
+}
+
 /**
  * Sends `message` to a parent on their preferred channel.
- * If that channel is unusable (no email on file, or the provider is not
- * configured or fails), it falls back to SMS.
+ * If that channel cannot be used, the next one in channelOrder() is tried.
  * Resolves { channel, providerId, note } or throws if every attempt failed.
  */
 async function deliverToParent(parent, { message, subject = "School update from EduNotify" }) {
   const payload = { message, subject };
-  const preferred = parent.preferredChannel || "sms";
-  let note;
+  const order = channelOrder(parent);
+  const problems = [];
 
-  if (preferred === "email" && !parent.email) {
-    note = "No email on file, sent by SMS instead";
-  } else {
+  for (const channel of order) {
+    const missing = missingContact(channel, parent);
+    if (missing) {
+      problems.push(`${channel}: ${missing}`);
+      continue;
+    }
     try {
-      const out = await senders[preferred](payload, parent);
-      return { channel: preferred, providerId: out.providerId };
+      const out = await senders[channel](payload, parent);
+      const note = problems.length > 0 ? `Sent by ${channel} after: ${problems.join("; ")}` : undefined;
+      return { channel, providerId: out.providerId, note };
     } catch (err) {
-      if (preferred === "sms") throw err;
-      note = `${preferred} failed (${err.message}), sent by SMS instead`;
+      problems.push(`${channel}: ${err.message}`);
     }
   }
-
-  const out = await senders.sms(payload, parent);
-  return { channel: "sms", providerId: out.providerId, note };
+  throw new Error(problems.join("; "));
 }
 
-module.exports = { deliverToParent, normalizePhone };
+module.exports = { deliverToParent, normalizePhone, channelOrder, whatsAppProvider, sendWhatsApp, sendEmail, sendSms };
