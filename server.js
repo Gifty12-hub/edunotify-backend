@@ -54,6 +54,7 @@ app.get("/api", (req, res) => {
       notifications: "/api/notifications (POST, POST /broadcast)",
       results: "/api/results (GET, POST /bulk, POST /notify)",
       stats: "GET /api/stats",
+      organizationStats: "GET /api/stats/organization (platform-admin)",
       parentPortal: "GET /api/portal/children, GET /api/portal/messages",
       school: "GET /api/school",
     },

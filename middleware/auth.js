@@ -7,7 +7,7 @@ const getSecret = () => {
 };
 
 const signToken = (user) => jwt.sign(
-  { userId: user._id.toString(), schoolId: user.school.toString(), role: user.role },
+  { userId: user._id.toString(), schoolId: user.school?.toString() || null, role: user.role },
   getSecret(),
   { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
 );

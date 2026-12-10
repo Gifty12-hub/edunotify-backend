@@ -11,7 +11,7 @@ function normalizePhone(phone) {
   return `+233${cleaned}`;
 }
 
-async function sendSms({ phone, message }) {
+async function sendSmsMnotify({ phone, message }) {
   const apiKey = process.env.MNOTIFY_API_KEY;
   const sender = process.env.MNOTIFY_SENDER_ID;
   if (!apiKey || !sender) throw new Error("SMS is not configured (MNOTIFY_API_KEY / MNOTIFY_SENDER_ID)");
@@ -40,6 +40,70 @@ async function sendSms({ phone, message }) {
     throw new Error(`SMS failed: ${detail}`);
   }
   return { providerId: result?.message_id || result?.messageId || result?.id };
+}
+
+function smsProvider() {
+  const configured = (process.env.SMS_PROVIDER || "").toLowerCase();
+  if (configured && !["africastalking", "mnotify"].includes(configured)) {
+    throw new Error("SMS_PROVIDER must be africastalking or mnotify");
+  }
+  if (configured) return configured;
+  if (process.env.MNOTIFY_API_KEY || process.env.MNOTIFY_SENDER_ID) return "mnotify";
+  return "africastalking";
+}
+
+async function sendSmsAfricaTalking({ phone, message }) {
+  const { AT_API_KEY, AT_USERNAME } = process.env;
+  if (!AT_API_KEY || !AT_USERNAME) {
+    throw new Error("SMS is not configured (AT_API_KEY / AT_USERNAME)");
+  }
+
+  const base = AT_USERNAME === "sandbox"
+    ? "https://api.sandbox.africastalking.com"
+    : "https://api.africastalking.com";
+  const body = new URLSearchParams({
+    username: AT_USERNAME,
+    to: normalizePhone(phone),
+    message,
+  });
+  if (process.env.AT_SENDER_ID) body.set("from", process.env.AT_SENDER_ID);
+
+  let res;
+  let result;
+  try {
+    res = await fetch(`${base}/version1/messaging`, {
+      method: "POST",
+      headers: {
+        apiKey: AT_API_KEY,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body,
+      signal: AbortSignal.timeout(30000),
+    });
+    result = await res.json().catch(() => ({}));
+  } catch (err) {
+    const detail = err.name === "TimeoutError" ? "request timed out" : err.message;
+    throw new Error(`SMS provider error: ${detail}`);
+  }
+
+  const recipients = result?.SMSMessageData?.Recipients;
+  if (!res.ok) {
+    const detail = result?.SMSMessageData?.Message || result?.message || `HTTP ${res.status}`;
+    throw new Error(`SMS failed: ${detail}`);
+  }
+  if (!Array.isArray(recipients) || recipients.length === 0) {
+    throw new Error("SMS provider returned no recipient delivery status");
+  }
+  const recipient = recipients[0];
+  if (![100, 101, 102].includes(Number(recipient.statusCode))) {
+    throw new Error(`SMS failed: ${recipient.status || recipient.statusCode || "unknown provider error"}`);
+  }
+  return { providerId: recipient.messageId };
+}
+
+function sendSms(args) {
+  return smsProvider() === "mnotify" ? sendSmsMnotify(args) : sendSmsAfricaTalking(args);
 }
 
 let mailer;
@@ -73,7 +137,9 @@ async function sendEmail({ email, subject, message }) {
 async function sendWhatsAppTwilio({ phone, message }) {
   const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM } = process.env;
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_WHATSAPP_FROM) {
-    throw new Error("WhatsApp is not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_WHATSAPP_FROM)");
+    throw new Error(
+      "WhatsApp is not configured (set META_WA_TOKEN / META_WA_PHONE_ID or TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_WHATSAPP_FROM)"
+    );
   }
   const body = new URLSearchParams({
     From: `whatsapp:${TWILIO_WHATSAPP_FROM}`,
@@ -151,12 +217,10 @@ const senders = {
   email: (p, parent) => sendEmail({ email: parent.email, subject: p.subject, message: p.message }),
 };
 
-// The order we try channels. The parent's choice goes first.
-// WhatsApp and email back each other up, and SMS is the last resort.
-// A parent who chose SMS gets SMS only.
+// The preferred channel is tried first, followed by the available backups.
 function channelOrder(parent) {
   const preferred = parent.preferredChannel || "sms";
-  if (preferred === "sms") return ["sms"];
+  if (preferred === "sms") return ["sms", "whatsapp", "email"];
   const other = preferred === "whatsapp" ? "email" : "whatsapp";
   return [preferred, other, "sms"];
 }
@@ -194,4 +258,7 @@ async function deliverToParent(parent, { message, subject = "School update from 
   throw new Error(problems.join("; "));
 }
 
-module.exports = { deliverToParent, normalizePhone, channelOrder, whatsAppProvider, sendWhatsApp, sendEmail, sendSms };
+module.exports = {
+  deliverToParent, normalizePhone, channelOrder, whatsAppProvider, smsProvider,
+  sendWhatsApp, sendEmail, sendSms,
+};

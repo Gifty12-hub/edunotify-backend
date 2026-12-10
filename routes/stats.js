@@ -2,13 +2,46 @@ const express = require("express");
 const Student = require("../models/Student");
 const Notification = require("../models/Notification");
 const Result = require("../models/Results");
+const School = require("../models/School");
 const { authenticate, authorize } = require("../middleware/auth");
 
 const router = express.Router();
-router.use(authenticate, authorize("admin", "teacher"));
+router.use(authenticate);
+
+// GET /api/stats/organization -> school adoption data for platform admins
+router.get("/organization", authorize("platform-admin"), async (req, res, next) => {
+  try {
+    const [total, active, inactive, plans, recent] = await Promise.all([
+      School.countDocuments(),
+      School.countDocuments({ isActive: true }),
+      School.countDocuments({ isActive: false }),
+      School.aggregate([{ $group: { _id: "$plan", count: { $sum: 1 } } }]),
+      School.find().select("name region town plan isActive createdAt").sort({ createdAt: -1 }).limit(10).lean(),
+    ]);
+    const countByPlan = (plan) => plans.find((row) => row._id === plan)?.count || 0;
+
+    res.json({
+      schools: { total, active, inactive },
+      byPlan: {
+        free: countByPlan("free"),
+        basic: countByPlan("basic"),
+        premium: countByPlan("premium"),
+      },
+      recent: recent.map((school) => ({
+        id: school._id.toString(),
+        name: school.name,
+        region: school.region,
+        town: school.town,
+        plan: school.plan,
+        isActive: school.isActive,
+        createdAt: school.createdAt,
+      })),
+    });
+  } catch (err) { next(err); }
+});
 
 // GET /api/stats -> numbers for the dashboard
-router.get("/", async (req, res, next) => {
+router.get("/", authorize("admin", "teacher"), async (req, res, next) => {
   try {
     const school = req.user.school;
     const [students, parents, resultsRecorded, byStatus, byChannel, recent] = await Promise.all([

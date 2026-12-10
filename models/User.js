@@ -5,7 +5,7 @@ const userSchema = new mongoose.Schema(
     school: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "School",
-      required: true,
+      required: function () { return this.role !== "platform-admin"; },
     },
     fullName: {
       type: String,
@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["admin", "teacher", "parent"],
+      enum: ["admin", "teacher", "parent", "platform-admin"],
       default: "teacher",
     },
   },
