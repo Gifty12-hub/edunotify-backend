@@ -6,7 +6,7 @@ const assessmentSchema = new mongoose.Schema(
     student: { type: mongoose.Schema.Types.ObjectId, ref: "Student", required: true },
     subject: { type: String, required: true, trim: true },
     title: { type: String, required: true, trim: true },
-    category: { type: String, enum: ["assessment", "assignment"], required: true },
+    category: { type: String, enum: ["assessment", "assignment", "quiz", "classwork", "homework"], required: true },
     score: { type: Number, required: true, min: 0 },
     maxScore: { type: Number, required: true, min: 0.01 },
     date: { type: Date, required: true },

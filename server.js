@@ -14,6 +14,9 @@ const contactRoute = require("./routes/contact");
 const chatRoute = require("./routes/chat");
 const voiceRoute = require("./routes/voice");
 const assessmentsRoute = require("./routes/assessments");
+const medicalRoute = require("./routes/medical");
+const feesRoute = require("./routes/fees");
+const announcementsRoute = require("./routes/announcements");
 const { loginLimiter, registerLimiter, apiLimiter } = require("./middleware/limits");
 const School = require("./models/School");
 const { authenticate } = require("./middleware/auth");
@@ -32,7 +35,11 @@ app.use(cors({
 }));
 
 // Allows the server to read JSON in request bodies
-app.use(express.json());
+app.use(express.json({
+  verify: (req, res, buffer) => {
+    if (req.originalUrl === "/api/fees/paystack/webhook") req.rawBody = Buffer.from(buffer);
+  },
+}));
 
 // A simple test route to confirm the server is alive
 app.get("/", (req, res) => {
@@ -53,6 +60,9 @@ app.get("/api", (req, res) => {
       currentUser: "GET /api/auth/me",
       students: "/api/students",
       assessments: "/api/assessments",
+      medicalRecords: "/api/medical",
+      fees: "/api/fees",
+      announcements: "/api/announcements",
       parents: "/api/parents",
       notifications: "/api/notifications (POST, POST /broadcast)",
       results: "/api/results (GET, POST /bulk, POST /notify)",
@@ -74,6 +84,9 @@ app.use("/api/parents", parentsRoute);
 app.use("/api/notifications", notificationsRoute);
 app.use("/api/results", resultsRoute);
 app.use("/api/assessments", assessmentsRoute);
+app.use("/api/medical", medicalRoute);
+app.use("/api/fees", feesRoute);
+app.use("/api/announcements", announcementsRoute);
 app.use("/api/stats", statsRoute);
 app.use("/api/chat", chatRoute);
 app.use("/api/voice", voiceRoute);

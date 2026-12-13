@@ -30,7 +30,7 @@ router.get("/:id", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.patch("/:id", authorize("admin", "teacher"), async (req, res, next) => {
+router.patch("/:id", authorize("admin"), async (req, res, next) => {
   try {
     const ids = await schoolParentIds(req.user);
     if (!ids.some((id) => id.toString() === req.params.id)) return res.status(404).json({ error: "Parent not found" });

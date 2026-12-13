@@ -57,7 +57,7 @@ router.get("/:id", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.patch("/:id", authorize("admin", "teacher"), async (req, res, next) => {
+router.patch("/:id", authorize("admin"), async (req, res, next) => {
   try {
     const current = await Student.findOne({ _id: req.params.id, school: req.user.school });
     if (!current) return res.status(404).json({ error: "Student not found" });
