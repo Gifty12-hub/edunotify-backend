@@ -3,8 +3,9 @@ const Student = require("../models/Student");
 const Result = require("../models/Results");
 const School = require("../models/School");
 const { authenticate, authorize } = require("../middleware/auth");
-const { sendAndLog } = require("../services/dispatch");
+const { sendAndLog, sendReportCardAndLog } = require("../services/dispatch");
 const { composeResultsMessage } = require("../services/resultsMessage");
+const { createReportCardPdf } = require("../services/reportCard");
 const { sendLimiter } = require("../middleware/limits");
 const multer = require("multer");
 const { parseCsv, toCsv } = require("../services/csv");
@@ -286,6 +287,82 @@ router.post("/notify", sendLimiter, authorize("admin", "teacher"), async (req, r
         subject: `${student.fullName}: ${term} ${academicYear} results`,
       });
       n.status === "sent" ? sent++ : failed++;
+    }
+    res.status(201).json({ total: students.length, sent, failed, skippedNoResults: skipped });
+  } catch (err) { next(err); }
+});
+
+router.post("/report-cards", sendLimiter, authorize("admin"), async (req, res, next) => {
+  try {
+    const { term, academicYear, className } = req.body;
+    if (typeof term !== "string" || !term.trim() ||
+      typeof academicYear !== "string" || !academicYear.trim() ||
+      typeof className !== "string" || !className.trim()) {
+      return res.status(400).json({ error: "term, academicYear and className are required" });
+    }
+    if (!requireClassAccess(req, res, className)) return;
+
+    const students = await Student.find({ school: req.user.school, className }).populate("parent");
+    if (students.length === 0) return res.status(404).json({ error: "No students found" });
+    const school = await School.findById(req.user.school);
+    if (!school) return res.status(404).json({ error: "School not found" });
+
+    const resultFilter = {
+      school: req.user.school,
+      student: { $in: students.map((student) => student._id) },
+      term: term.trim(),
+      academicYear: academicYear.trim(),
+    };
+    const results = await Result.find(resultFilter).sort({ subject: 1 });
+    const resultsByStudent = new Map();
+    for (const result of results) {
+      const studentId = result.student.toString();
+      const studentResults = resultsByStudent.get(studentId) ?? [];
+      studentResults.push(result);
+      resultsByStudent.set(studentId, studentResults);
+    }
+
+    let sent = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const student of students) {
+      const studentResults = resultsByStudent.get(student._id.toString()) ?? [];
+      if (studentResults.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      if (!student.parent?.phone) {
+        failed += 1;
+        continue;
+      }
+
+      const reportCard = {
+        schoolName: school.name,
+        schoolLocation: [school.town, school.region].filter(Boolean).join(", "),
+        student: {
+          fullName: student.fullName,
+          studentId: student.studentId,
+          className: student.className,
+          schoolLevel: student.schoolLevel,
+        },
+        term: term.trim(),
+        academicYear: academicYear.trim(),
+        results: studentResults.map((result) => ({
+          subject: result.subject,
+          score: result.score,
+          remarks: result.remarks,
+        })),
+      };
+      const pdfBuffer = await createReportCardPdf(reportCard);
+      const notification = await sendReportCardAndLog({
+        student,
+        parent: student.parent,
+        sentBy: req.user._id,
+        reportCard,
+        pdfBuffer,
+      });
+      if (notification.status === "sent") sent += 1;
+      else failed += 1;
     }
     res.status(201).json({ total: students.length, sent, failed, skippedNoResults: skipped });
   } catch (err) { next(err); }

@@ -1,6 +1,7 @@
 // Delivery layer. One function per channel, plus deliverToParent()
 // which tries the parent's preferred channel first and then the backups.
 const nodemailer = require("nodemailer");
+const { createReportCardUrl } = require("./reportCard");
 
 // Keep Ghanaian numbers in international format, e.g. +233244000000.
 function normalizePhone(phone) {
@@ -200,6 +201,89 @@ async function sendWhatsAppMeta({ phone, message }) {
   return { providerId: data?.messages?.[0]?.id };
 }
 
+async function sendWhatsAppMetaDocument({ phone, buffer, filename, caption }) {
+  const { META_WA_TOKEN, META_WA_PHONE_ID } = process.env;
+  if (!META_WA_TOKEN || !META_WA_PHONE_ID) {
+    throw new Error("WhatsApp is not configured (META_WA_TOKEN / META_WA_PHONE_ID)");
+  }
+  const version = process.env.META_WA_API_VERSION || "v23.0";
+  const headers = { Authorization: `Bearer ${META_WA_TOKEN}` };
+  const form = new FormData();
+  form.set("messaging_product", "whatsapp");
+  form.set("type", "application/pdf");
+  form.set("file", new Blob([buffer], { type: "application/pdf" }), filename);
+  const mediaResponse = await fetch(`https://graph.facebook.com/${version}/${META_WA_PHONE_ID}/media`, {
+    method: "POST",
+    headers,
+    body: form,
+    signal: AbortSignal.timeout(30000),
+  });
+  const media = await mediaResponse.json().catch(() => ({}));
+  if (!mediaResponse.ok || typeof media.id !== "string") {
+    throw new Error(`WhatsApp report-card upload failed: ${media?.error?.message || mediaResponse.status}`);
+  }
+
+  const templateName = process.env.META_WA_REPORT_TEMPLATE_NAME;
+  const body = templateName
+    ? {
+        messaging_product: "whatsapp",
+        to: normalizePhone(phone).replace(/^\+/, ""),
+        type: "template",
+        template: {
+          name: templateName,
+          language: { code: process.env.META_WA_REPORT_TEMPLATE_LANG || "en" },
+          components: [{
+            type: "header",
+            parameters: [{
+              type: "document",
+              document: { id: media.id, filename },
+            }],
+          }],
+        },
+      }
+    : {
+        messaging_product: "whatsapp",
+        to: normalizePhone(phone).replace(/^\+/, ""),
+        type: "document",
+        document: { id: media.id, filename, caption },
+      };
+  const response = await fetch(`https://graph.facebook.com/${version}/${META_WA_PHONE_ID}/messages`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`WhatsApp report-card delivery failed: ${data?.error?.message || response.status}`);
+  return { providerId: data?.messages?.[0]?.id };
+}
+
+async function sendWhatsAppTwilioDocument({ phone, message, reportCard }) {
+  const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM } = process.env;
+  if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_WHATSAPP_FROM) {
+    throw new Error("WhatsApp is not configured (set META_WA_TOKEN / META_WA_PHONE_ID or Twilio WhatsApp credentials)");
+  }
+  const mediaUrl = createReportCardUrl(reportCard);
+  const body = new URLSearchParams({
+    From: `whatsapp:${TWILIO_WHATSAPP_FROM}`,
+    To: `whatsapp:${normalizePhone(phone)}`,
+    Body: message,
+    MediaUrl: mediaUrl,
+  });
+  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/Messages.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`).toString("base64")}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body,
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`WhatsApp report-card delivery failed: ${data.message || response.status}`);
+  return { providerId: data.sid };
+}
+
 // WHATSAPP_PROVIDER can be "meta" or "twilio". By default Meta is used when its token is set.
 function whatsAppProvider() {
   const forced = (process.env.WHATSAPP_PROVIDER || "").toLowerCase();
@@ -209,6 +293,12 @@ function whatsAppProvider() {
 
 function sendWhatsApp(args) {
   return whatsAppProvider() === "meta" ? sendWhatsAppMeta(args) : sendWhatsAppTwilio(args);
+}
+
+function sendWhatsAppDocument(args) {
+  return whatsAppProvider() === "meta"
+    ? sendWhatsAppMetaDocument(args)
+    : sendWhatsAppTwilioDocument(args);
 }
 
 const senders = {
@@ -260,5 +350,5 @@ async function deliverToParent(parent, { message, subject = "School update from 
 
 module.exports = {
   deliverToParent, normalizePhone, channelOrder, whatsAppProvider, smsProvider,
-  sendWhatsApp, sendEmail, sendSms,
+  sendWhatsApp, sendWhatsAppDocument, sendEmail, sendSms,
 };

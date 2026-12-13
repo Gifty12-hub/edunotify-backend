@@ -17,6 +17,7 @@ const assessmentsRoute = require("./routes/assessments");
 const medicalRoute = require("./routes/medical");
 const feesRoute = require("./routes/fees");
 const announcementsRoute = require("./routes/announcements");
+const reportCardsRoute = require("./routes/reportCards");
 const { loginLimiter, registerLimiter, apiLimiter } = require("./middleware/limits");
 const School = require("./models/School");
 const { authenticate } = require("./middleware/auth");
@@ -65,7 +66,8 @@ app.get("/api", (req, res) => {
       announcements: "/api/announcements",
       parents: "/api/parents",
       notifications: "/api/notifications (POST, POST /broadcast)",
-      results: "/api/results (GET, POST /bulk, POST /notify)",
+      results: "/api/results (GET, POST /bulk, POST /notify, POST /report-cards)",
+      reportCardFiles: "GET /api/report-cards/:token (short-lived WhatsApp attachment)",
       stats: "GET /api/stats",
       organizationStats: "GET /api/stats/organization (platform-admin)",
       parentPortal: "GET /api/portal/children, GET /api/portal/messages",
@@ -83,6 +85,7 @@ app.use("/api/students", studentsRoute);
 app.use("/api/parents", parentsRoute);
 app.use("/api/notifications", notificationsRoute);
 app.use("/api/results", resultsRoute);
+app.use("/api/report-cards", reportCardsRoute);
 app.use("/api/assessments", assessmentsRoute);
 app.use("/api/medical", medicalRoute);
 app.use("/api/fees", feesRoute);

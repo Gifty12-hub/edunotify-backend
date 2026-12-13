@@ -170,3 +170,57 @@ test("SMS-preferred notifications fall back to WhatsApp after SMS failure", asyn
     restoreEnv();
   }
 });
+
+test("Meta WhatsApp uploads and sends a PDF report-card document template", async () => {
+  const restoreEnv = setEnv({
+    WHATSAPP_PROVIDER: "meta",
+    META_WA_TOKEN: "test-meta-token",
+    META_WA_PHONE_ID: "test-phone-id",
+    META_WA_REPORT_TEMPLATE_NAME: "student_report_card",
+    META_WA_REPORT_TEMPLATE_LANG: "en",
+  });
+  const originalFetch = global.fetch;
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push({ url, options });
+    const data = url.endsWith("/media") ? { id: "media-id" } : { messages: [{ id: "wamid.report-card" }] };
+    return new Response(JSON.stringify(data), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const result = await notify.sendWhatsAppDocument({
+      phone: "0244000000",
+      buffer: Buffer.from("%PDF-test"),
+      filename: "ama-report-card.pdf",
+      caption: "Term 1 report card",
+    });
+    assert.equal(result.providerId, "wamid.report-card");
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url, "https://graph.facebook.com/v23.0/test-phone-id/media");
+    assert.equal(requests[0].options.body.get("messaging_product"), "whatsapp");
+    assert.equal(requests[0].options.body.get("file").type, "application/pdf");
+    assert.equal(requests[1].url, "https://graph.facebook.com/v23.0/test-phone-id/messages");
+    assert.deepEqual(JSON.parse(requests[1].options.body), {
+      messaging_product: "whatsapp",
+      to: "233244000000",
+      type: "template",
+      template: {
+        name: "student_report_card",
+        language: { code: "en" },
+        components: [{
+          type: "header",
+          parameters: [{
+            type: "document",
+            document: { id: "media-id", filename: "ama-report-card.pdf" },
+          }],
+        }],
+      },
+    });
+  } finally {
+    global.fetch = originalFetch;
+    restoreEnv();
+  }
+});
