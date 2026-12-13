@@ -6,8 +6,10 @@ const ai = require("./ai");
  * Uses AI when asked and configured. Otherwise, or if AI fails,
  * it uses a plain English template. Returns null if no scores exist.
  */
-async function composeResultsMessage({ student, school, term, academicYear, useAi }) {
-  const results = await Result.find({ student: student._id, term, academicYear }).sort({ subject: 1 });
+async function composeResultsMessage({ student, school, term, academicYear, useAi, allowedSubjects }) {
+  const filter = { student: student._id, term, academicYear };
+  if (allowedSubjects) filter.subject = { $in: allowedSubjects };
+  const results = await Result.find(filter).sort({ subject: 1 });
   if (results.length === 0) return null;
 
   const average = results.reduce((sum, r) => sum + r.score, 0) / results.length;

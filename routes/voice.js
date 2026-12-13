@@ -4,6 +4,7 @@ const Notification = require("../models/Notification");
 const { authenticate, authorize } = require("../middleware/auth");
 const { chatLimiter } = require("../middleware/limits");
 const { spokenAudio } = require("../services/voice");
+const { canAccessClass } = require("../middleware/schoolAccess");
 
 const router = express.Router();
 router.use(authenticate);
@@ -47,6 +48,7 @@ router.post("/preview", authorize("admin", "teacher"), async (req, res) => {
     if (!studentId || !text || !text.trim()) return res.status(400).json({ error: "studentId and text are required" });
     const student = await Student.findOne({ _id: studentId, school: req.user.school }).populate("parent");
     if (!student) return res.status(404).json({ error: "Student not found" });
+    if (!canAccessClass(req.user, student.className)) return res.status(403).json({ error: "You do not have access to this class" });
     sendAudio(res, await spokenAudio({
       text: text.trim(), textLanguage: "en", targetLanguage: student.parent.preferredLanguage || "en",
     }));
@@ -59,6 +61,13 @@ router.get("/notification/:id", authorize("admin", "teacher", "parent"), async (
     const filter = req.user.role === "parent"
       ? { _id: req.params.id, parent: req.user.parentProfile }
       : { _id: req.params.id, school: req.user.school };
+    if (req.user.role === "teacher") {
+      const studentIds = await Student.distinct("_id", {
+        school: req.user.school,
+        className: { $in: req.user.assignedClasses ?? [] },
+      });
+      filter.student = { $in: studentIds };
+    }
     const notification = await Notification.findOne(filter).populate("parent");
     if (!notification) return res.status(404).json({ error: "Message not found" });
     sendAudio(res, await spokenAudio({

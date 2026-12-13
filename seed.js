@@ -38,6 +38,8 @@ async function seed() {
       email: "ama@kasoademo.edu.gh",
       passwordHash: await bcrypt.hash(process.env.SEED_PASSWORD || "ChangeMe123!", 12),
       role: "teacher",
+      assignedClasses: ["Basic 4"],
+      assignedSubjects: ["English Language", "Mathematics", "Integrated Science"],
     });
 
     const parent = await Parent.create({
@@ -51,7 +53,9 @@ async function seed() {
     const student = await Student.create({
       school: school._id,
       fullName: "Kofi Owusu",
+      studentId: "KAS-0001",
       className: "Basic 4",
+      schoolLevel: "Basic",
       parent: parent._id,
     });
 

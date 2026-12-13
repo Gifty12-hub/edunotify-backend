@@ -8,6 +8,7 @@ const { composeResultsMessage } = require("../services/resultsMessage");
 const { sendLimiter } = require("../middleware/limits");
 const multer = require("multer");
 const { parseCsv, toCsv } = require("../services/csv");
+const { canAccessClass, requireClassAccess, requireSubjectAccess } = require("../middleware/schoolAccess");
 
 const router = express.Router();
 router.use(authenticate, authorize("admin", "teacher"));
@@ -17,14 +18,35 @@ const validScore = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 
 // GET /api/results?studentId=&className=&term=&academicYear=
 router.get("/", async (req, res, next) => {
   try {
-    const { studentId, className, term, academicYear } = req.query;
+    const { studentId, className, subject, term, academicYear } = req.query;
     const filter = { school: req.user.school };
-    if (studentId) filter.student = studentId;
     if (term) filter.term = term;
     if (academicYear) filter.academicYear = academicYear;
+    if (subject) {
+      if (!requireSubjectAccess(req, res, subject)) return;
+      filter.subject = subject;
+    } else if (req.user.role === "teacher") {
+      filter.subject = { $in: req.user.assignedSubjects ?? [] };
+    }
     if (className) {
+      if (!requireClassAccess(req, res, className)) return;
       const ids = await Student.distinct("_id", { school: req.user.school, className });
-      filter.student = studentId ? { $in: ids.filter((id) => id.toString() === studentId) } : { $in: ids };
+      filter.student = studentId
+        ? { $in: ids.filter((id) => id.toString() === studentId) }
+        : { $in: ids };
+    } else if (studentId) {
+      if (req.user.role === "teacher") {
+        const student = await Student.findOne({ _id: studentId, school: req.user.school }).select("className");
+        if (!student) return res.status(404).json({ error: "Student not found" });
+        if (!requireClassAccess(req, res, student.className)) return;
+      }
+      filter.student = studentId;
+    } else if (req.user.role === "teacher") {
+      const ids = await Student.distinct("_id", {
+        school: req.user.school,
+        className: { $in: req.user.assignedClasses ?? [] },
+      });
+      filter.student = { $in: ids };
     }
     const results = await Result.find(filter).populate("student", "fullName className").sort({ subject: 1 });
     res.json({ results });
@@ -50,8 +72,12 @@ router.get("/template", async (req, res, next) => {
   try {
     const { className, subjects } = req.query;
     if (!className) return res.status(400).json({ error: "className is required" });
+    if (!requireClassAccess(req, res, className)) return;
     const subjectList = (subjects || "").split(",").map((s) => s.trim()).filter(Boolean);
     if (subjectList.length === 0) return res.status(400).json({ error: "At least one subject is required" });
+    for (const subject of subjectList) {
+      if (!requireSubjectAccess(req, res, subject)) return;
+    }
 
     const students = await Student.find({ school: req.user.school, className }).sort("fullName");
     if (students.length === 0) return res.status(404).json({ error: "No students found in that class" });
@@ -85,6 +111,7 @@ router.post("/upload", (req, res, next) => {
     if (!term || !academicYear || !className) {
       return res.status(400).json({ error: "term, academicYear and className are required" });
     }
+    if (!requireClassAccess(req, res, className)) return;
 
     const { headers, records } = parseCsv(req.file.buffer.toString("utf8"));
     if (headers.length === 0) return res.status(400).json({ error: "The file looks empty" });
@@ -97,6 +124,9 @@ router.post("/upload", (req, res, next) => {
       ? headers.filter((h) => requestedSubjects.some((s) => normalizeName(s) === normalizeName(h)))
       : headers.filter((h) => h !== nameHeader);
     if (subjectColumns.length === 0) return res.status(400).json({ error: "No subject columns were found in the file" });
+    for (const subject of subjectColumns) {
+      if (!requireSubjectAccess(req, res, subject)) return;
+    }
 
     const students = await Student.find({ school: req.user.school, className });
     const byName = new Map();
@@ -170,8 +200,16 @@ router.post("/bulk", authorize("admin", "teacher"), async (req, res, next) => {
       }
     }
     const studentIds = [...new Set(entries.map((e) => e.studentId))];
-    const owned = await Student.countDocuments({ _id: { $in: studentIds }, school: req.user.school });
-    if (owned !== studentIds.length) return res.status(404).json({ error: "One or more students were not found" });
+    const students = await Student.find({ _id: { $in: studentIds }, school: req.user.school }).select("_id className");
+    if (students.length !== studentIds.length) return res.status(404).json({ error: "One or more students were not found" });
+    const studentById = new Map(students.map((student) => [student._id.toString(), student]));
+    for (const entry of entries) {
+      const student = studentById.get(entry.studentId);
+      if (!canAccessClass(req.user, student.className)) {
+        return res.status(403).json({ error: "You do not have access to one or more student classes" });
+      }
+      if (!requireSubjectAccess(req, res, entry.subject)) return;
+    }
 
     await Result.bulkWrite(entries.map((e) => ({
       updateOne: {
@@ -196,8 +234,16 @@ router.post("/preview", async (req, res, next) => {
     }
     const student = await Student.findOne({ _id: studentId, school: req.user.school }).populate("parent");
     if (!student) return res.status(404).json({ error: "Student not found" });
+    if (!requireClassAccess(req, res, student.className)) return;
     const school = await School.findById(req.user.school);
-    const composed = await composeResultsMessage({ student, school, term, academicYear, useAi });
+    const composed = await composeResultsMessage({
+      student,
+      school,
+      term,
+      academicYear,
+      useAi,
+      allowedSubjects: req.user.role === "teacher" ? req.user.assignedSubjects ?? [] : undefined,
+    });
     if (!composed) return res.status(404).json({ error: "No scores saved for this student yet" });
     res.json(composed);
   } catch (err) { next(err); }
@@ -215,6 +261,8 @@ router.post("/notify", sendLimiter, authorize("admin", "teacher"), async (req, r
     if (studentId) filter._id = studentId;
     if (className) filter.className = className;
     const students = await Student.find(filter).populate("parent");
+    if (className && !requireClassAccess(req, res, className)) return;
+    if (studentId && students[0] && !requireClassAccess(req, res, students[0].className)) return;
     if (students.length === 0) return res.status(404).json({ error: "No students found" });
 
     const school = await School.findById(req.user.school);
@@ -223,7 +271,14 @@ router.post("/notify", sendLimiter, authorize("admin", "teacher"), async (req, r
     let skipped = 0;
 
     for (const student of students) {
-      const composed = await composeResultsMessage({ student, school, term, academicYear, useAi });
+      const composed = await composeResultsMessage({
+        student,
+        school,
+        term,
+        academicYear,
+        useAi,
+        allowedSubjects: req.user.role === "teacher" ? req.user.assignedSubjects ?? [] : undefined,
+      });
       if (!composed) { skipped++; continue; }
       const n = await sendAndLog({
         student, parent: student.parent, sentBy: req.user._id, message: composed.message, kind: "results",

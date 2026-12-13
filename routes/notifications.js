@@ -5,6 +5,7 @@ const { authenticate, authorize } = require("../middleware/auth");
 const { sendAndLog } = require("../services/dispatch");
 const ai = require("../services/ai");
 const { sendLimiter } = require("../middleware/limits");
+const { requireClassAccess } = require("../middleware/schoolAccess");
 
 const router = express.Router();
 router.use(authenticate, authorize("admin", "teacher"));
@@ -12,7 +13,15 @@ router.use(authenticate, authorize("admin", "teacher"));
 // GET /api/notifications  -> delivery history for this school
 router.get("/", async (req, res, next) => {
   try {
-    const notifications = await Notification.find({ school: req.user.school })
+    const filter = { school: req.user.school };
+    if (req.user.role === "teacher") {
+      const studentIds = await Student.distinct("_id", {
+        school: req.user.school,
+        className: { $in: req.user.assignedClasses ?? [] },
+      });
+      filter.student = { $in: studentIds };
+    }
+    const notifications = await Notification.find(filter)
       .populate("student parent sentBy", "fullName className phone email")
       .sort({ createdAt: -1 })
       .limit(200);
@@ -30,6 +39,7 @@ router.post("/", sendLimiter, async (req, res, next) => {
     }
     const student = await Student.findOne({ _id: studentId, school: req.user.school }).populate("parent");
     if (!student) return res.status(404).json({ error: "Student not found" });
+    if (!requireClassAccess(req, res, student.className)) return;
 
     const notification = await sendAndLog({
       student, parent: student.parent, sentBy: req.user._id, message: message.trim(),
@@ -50,6 +60,10 @@ router.post("/broadcast", sendLimiter, async (req, res, next) => {
   try {
     const { message, className, translate = false } = req.body;
     if (!message || !message.trim()) return res.status(400).json({ error: "message is required" });
+    if (req.user.role === "teacher" && !className) {
+      return res.status(403).json({ error: "Teachers can only send messages to an assigned class" });
+    }
+    if (className && !requireClassAccess(req, res, className)) return;
 
     const filter = { school: req.user.school };
     if (className) filter.className = className;

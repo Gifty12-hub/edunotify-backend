@@ -41,7 +41,7 @@ router.get("/organization", authorize("platform-admin"), async (req, res, next) 
 });
 
 // GET /api/stats -> numbers for the dashboard
-router.get("/", authorize("admin", "teacher"), async (req, res, next) => {
+router.get("/", authorize("admin"), async (req, res, next) => {
   try {
     const school = req.user.school;
     const [students, parents, resultsRecorded, byStatus, byChannel, recent] = await Promise.all([

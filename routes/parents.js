@@ -10,16 +10,20 @@ const router = express.Router();
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => obj[k] !== undefined).map((k) => [k, obj[k]]));
 const PARENT_FIELDS = ["fullName", "phone", "email", "preferredLanguage", "preferredChannel"];
 router.use(authenticate, authorize("admin", "teacher"));
-const schoolParentIds = (school) => Student.distinct("parent", { school });
+const schoolParentIds = (user) => {
+  const filter = { school: user.school };
+  if (user.role === "teacher") filter.className = { $in: user.assignedClasses ?? [] };
+  return Student.distinct("parent", filter);
+};
 
 router.get("/", async (req, res, next) => {
-  try { res.json({ parents: await Parent.find({ _id: { $in: await schoolParentIds(req.user.school) } }).sort("fullName") }); }
+  try { res.json({ parents: await Parent.find({ _id: { $in: await schoolParentIds(req.user) } }).sort("fullName") }); }
   catch (err) { next(err); }
 });
 
 router.get("/:id", async (req, res, next) => {
   try {
-    const ids = await schoolParentIds(req.user.school);
+    const ids = await schoolParentIds(req.user);
     const parent = ids.some((id) => id.toString() === req.params.id) ? await Parent.findById(req.params.id) : null;
     if (!parent) return res.status(404).json({ error: "Parent not found" });
     res.json({ parent });
@@ -28,7 +32,7 @@ router.get("/:id", async (req, res, next) => {
 
 router.patch("/:id", authorize("admin", "teacher"), async (req, res, next) => {
   try {
-    const ids = await schoolParentIds(req.user.school);
+    const ids = await schoolParentIds(req.user);
     if (!ids.some((id) => id.toString() === req.params.id)) return res.status(404).json({ error: "Parent not found" });
     const parent = await Parent.findByIdAndUpdate(req.params.id, pick(req.body, PARENT_FIELDS), { new: true, runValidators: true });
     res.json({ parent });
@@ -40,7 +44,7 @@ router.patch("/:id", authorize("admin", "teacher"), async (req, res, next) => {
 // The temporary password is returned once. The admin passes it to the parent.
 router.post("/:id/account", authorize("admin"), async (req, res, next) => {
   try {
-    const ids = await schoolParentIds(req.user.school);
+    const ids = await schoolParentIds(req.user);
     if (!ids.some((id) => id.toString() === req.params.id)) return res.status(404).json({ error: "Parent not found" });
     const parent = await Parent.findById(req.params.id);
 

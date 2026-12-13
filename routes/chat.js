@@ -167,14 +167,26 @@ async function parentContext(user) {
 
 async function staffContext(user) {
   const schoolId = user.school;
+  const studentFilter = { school: schoolId };
+  if (user.role === "teacher") studentFilter.className = { $in: user.assignedClasses ?? [] };
+  const studentIds = user.role === "teacher"
+    ? await Student.distinct("_id", studentFilter)
+    : null;
+  const resultFilter = { school: schoolId };
+  const notificationFilter = { school: schoolId };
+  if (studentIds) {
+    resultFilter.student = { $in: studentIds };
+    resultFilter.subject = { $in: user.assignedSubjects ?? [] };
+    notificationFilter.student = { $in: studentIds };
+  }
   const [classCounts, termSummaries, notificationSummaries, recentResults, school] = await Promise.all([
     Student.aggregate([
-      { $match: { school: schoolId } },
+      { $match: studentFilter },
       { $group: { _id: "$className", students: { $sum: 1 } } },
       { $sort: { _id: 1 } },
     ]),
     Result.aggregate([
-      { $match: { school: schoolId } },
+      { $match: resultFilter },
       { $group: {
         _id: { academicYear: "$academicYear", term: "$term" },
         results: { $sum: 1 },
@@ -183,13 +195,13 @@ async function staffContext(user) {
       { $sort: { "_id.academicYear": -1, "_id.term": 1 } },
     ]),
     Notification.aggregate([
-      { $match: { school: schoolId } },
+      { $match: notificationFilter },
       { $group: {
         _id: { status: "$status", channel: "$channel", kind: "$kind" },
         count: { $sum: 1 },
       } },
     ]),
-    Result.find({ school: schoolId })
+    Result.find(resultFilter)
       .select("student subject score term academicYear createdAt")
       .populate({ path: "student", select: "fullName className", match: { school: schoolId } })
       .sort({ createdAt: -1 })

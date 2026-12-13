@@ -2,6 +2,7 @@ const express = require("express");
 const Student = require("../models/Student");
 const Result = require("../models/Results");
 const Notification = require("../models/Notification");
+const Assessment = require("../models/Assessment");
 const { authenticate, authorize } = require("../middleware/auth");
 
 // Everything here is for a logged in parent, and only shows their own children.
@@ -13,6 +14,9 @@ router.get("/children", async (req, res, next) => {
   try {
     const students = await Student.find({ parent: req.user.parentProfile }).populate("school", "name").sort("fullName");
     const results = await Result.find({ student: { $in: students.map((s) => s._id) } }).sort({ academicYear: -1, term: 1, subject: 1 });
+    const assessments = await Assessment.find({ student: { $in: students.map((s) => s._id) } })
+      .select("student subject title category score maxScore date term academicYear remarks")
+      .sort({ date: -1, createdAt: -1 });
 
     const children = students.map((student) => {
       const terms = new Map();
@@ -31,6 +35,9 @@ router.get("/children", async (req, res, next) => {
         className: student.className,
         school: student.school?.name,
         terms: termList,
+        assessments: assessments
+          .filter((assessment) => assessment.student.toString() === student._id.toString())
+          .slice(0, 100),
       };
     });
     res.json({ children });

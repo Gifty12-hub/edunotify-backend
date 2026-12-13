@@ -13,6 +13,7 @@ const portalRoute = require("./routes/portal");
 const contactRoute = require("./routes/contact");
 const chatRoute = require("./routes/chat");
 const voiceRoute = require("./routes/voice");
+const assessmentsRoute = require("./routes/assessments");
 const { loginLimiter, registerLimiter, apiLimiter } = require("./middleware/limits");
 const School = require("./models/School");
 const { authenticate } = require("./middleware/auth");
@@ -45,11 +46,13 @@ app.get("/api", (req, res) => {
     endpoints: {
       login: "POST /api/auth/login",
       register: "POST /api/auth/register",
+      schoolUsers: "GET, POST /api/auth/users; PATCH /api/auth/users/:id (admin)",
       contact: "POST /api/contact",
       chat: "POST /api/chat { message, history? } (authenticated AI assistant)",
       voice: "POST /api/voice/speak { text, language? } (authenticated speech audio)",
       currentUser: "GET /api/auth/me",
       students: "/api/students",
+      assessments: "/api/assessments",
       parents: "/api/parents",
       notifications: "/api/notifications (POST, POST /broadcast)",
       results: "/api/results (GET, POST /bulk, POST /notify)",
@@ -70,6 +73,7 @@ app.use("/api/students", studentsRoute);
 app.use("/api/parents", parentsRoute);
 app.use("/api/notifications", notificationsRoute);
 app.use("/api/results", resultsRoute);
+app.use("/api/assessments", assessmentsRoute);
 app.use("/api/stats", statsRoute);
 app.use("/api/chat", chatRoute);
 app.use("/api/voice", voiceRoute);
@@ -83,6 +87,7 @@ app.get("/api/school", authenticate, async (req, res, next) => {
 
 app.use((err, req, res, next) => {
   console.error(err);
+  if (err.code === 11000) return res.status(409).json({ error: "A record with those details already exists" });
   if (err.name === "ValidationError") return res.status(400).json({ error: err.message });
   if (err.name === "CastError") return res.status(400).json({ error: "Invalid resource id" });
   res.status(500).json({ error: "Internal server error" });

@@ -27,6 +27,14 @@ const userSchema = new mongoose.Schema(
       unique: true,
       sparse: true,
     },
+    assignedClasses: {
+      type: [{ type: String, trim: true }],
+      default: [],
+    },
+    assignedSubjects: {
+      type: [{ type: String, trim: true }],
+      default: [],
+    },
     role: {
       type: String,
       enum: ["admin", "teacher", "parent", "platform-admin"],
